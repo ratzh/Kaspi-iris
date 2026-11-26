@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Съёмка одного глаза</title>
+  <style>
+    :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101319; color: #f0f3f7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 52rem; margin: auto; padding: 1rem 1rem 2rem; }
+    h1 { margin: .2rem 0 1rem; font-size: clamp(1.5rem, 5vw, 2.2rem); }
+    p { color: #c0cad7; }
+    .viewport { position: relative; overflow: hidden; background: #080a0e; border: 1px solid #374253; border-radius: .85rem; }
+    video { display: block; width: 100%; max-height: 64vh; object-fit: contain; }
+    video.mirrored { transform: scaleX(-1); }
+    .guide { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 45%; aspect-ratio: 2.6;
+      max-height: 85%; border: 2px solid #6df7d4; border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 1px #131618; }
+    .guide::after { content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      height: 73%; aspect-ratio: 1; border: 2px solid #6df7d4; border-radius: 50%; box-shadow: 0 0 0 1px #131618; }
+    .controls, .fields { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; margin-top: 1rem; }
+    .fields label { flex: 1 1 8rem; }
+    label { display: grid; gap: .35rem; }
+    .toggle { display: flex; align-items: center; gap: .35rem; min-height: 44px; }
+    input, select, button { font: inherit; }
+    input[type=number], select, button { min-height: 44px; padding: .5rem .7rem; border-radius: .45rem; border: 1px solid #526078; background: #202835; color: inherit; }
+    input[type=number], select { width: 100%; }
+    input[type=range] { width: 100%; }
+    .size { flex: 1 1 13rem; min-height: 44px; }
+    button { cursor: pointer; }
+    button[type=submit] { background: #6df7d4; color: #152522; font-weight: 650; }
+    button:disabled { opacity: .5; cursor: default; }
+    #status { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Съёмка одного глаза</h1>
+  <div class="viewport">
+    <video id="video" autoplay playsinline muted aria-label="Предпросмотр камеры"></video>
+    <div class="guide" id="guide" aria-hidden="true"></div>
+  </div>
+
+  <div class="controls">
+    <button type="button" id="camera">Включить камеру</button>
+    <label class="toggle"><input type="checkbox" id="mirror"> Зеркальный предпросмотр</label>
+    <label class="size">
+      <span>Размер рамки <output id="scaleValue" for="scale">45%</output></span>
+      <input type="range" id="scale" min="15" max="95" value="45">
+    </label>
+  </div>
+  <p id="resolution" hidden></p>
+  <p>Совместите радужку с кругом. Процент задаёт ширину рамки на экране.</p>
+
+  <form id="capture">
+    <div class="fields">
+      <label>Участник <input type="number" name="person" min="1" max="9999" step="1" inputmode="numeric" required></label>
+      <label>Сеанс <input type="number" name="session" min="1" max="9999" step="1" inputmode="numeric" value="1" required></label>
+      <label>Глаз участника
+        <select name="side" required>
+          <option value="">Выберите сторону</option>
+          <option value="left">Левый</option>
+          <option value="right">Правый</option>
+        </select>
+      </label>
+    </div>
+    <div class="controls">
+      <button type="submit" id="shoot" disabled>Снять и сохранить</button>
+    </div>
+  </form>
+  <p id="status" role="status">Включите камеру, чтобы начать.</p>
+</main>
+
+<script>
+  const video = document.querySelector("#video");
+  const camera = document.querySelector("#camera");
+  const guide = document.querySelector("#guide");
+  const scale = document.querySelector("#scale");
+  const scaleValue = document.querySelector("#scaleValue");
+  const mirror = document.querySelector("#mirror");
+  const resolution = document.querySelector("#resolution");
+  const form = document.querySelector("#capture");
+  const shoot = document.querySelector("#shoot");
+  const status = document.querySelector("#status");
+  let stream = null;
+  let saving = false;
+
+  scale.addEventListener("input", () => {
+    guide.style.width = scale.value + "%";
+    scaleValue.value = scale.value + "%";
+  });
+  mirror.addEventListener("change", () => {
+    video.classList.toggle("mirrored", mirror.checked);
+  });
+
+  function showResolution() {
+    resolution.hidden = !stream || !video.videoWidth || !video.videoHeight;
+    if (!resolution.hidden) {
+      resolution.textContent = "Видеопоток " + video.videoWidth + " × " + video.videoHeight;
+    }
+  }
+  video.addEventListener("resize", showResolution);
+
+  function guideBounds() {
+    const rect = video.getBoundingClientRect();
+    const frame = guide.getBoundingClientRect();
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    const ratio = Math.min(rect.width / width, rect.height / height);
+    const centerX = (frame.left + frame.width / 2 - rect.left - rect.width / 2) / ratio;
+    const x = width / 2 + (mirror.checked ? -centerX : centerX);
+    const y = height / 2 + (frame.top + frame.height / 2 - rect.top - rect.height / 2) / ratio;
+    const halfWidth = frame.width * 0.6 / ratio;
+    const halfHeight = frame.height * 0.8 / ratio;
+    return [
+      Math.max(0, Math.floor(x - halfWidth)),
+      Math.max(0, Math.floor(y - halfHeight)),
+      Math.min(width, Math.ceil(x + halfWidth)),
+      Math.min(height, Math.ceil(y + halfHeight)),
+    ];
+  }
+
+  function stopCamera() {
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+    video.srcObject = null;
+    showResolution();
+    shoot.disabled = true;
+    camera.textContent = "Включить камеру";
+  }
+
+  camera.addEventListener("click", async () => {
+    if (stream) {
+      stopCamera();
+      status.textContent = "Камера выключена.";
+      return;
+    }
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      status.textContent = "Откройте страницу по доверенному HTTPS и разрешите доступ к камере.";
+      return;
+    }
+    camera.disabled = true;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        }
+      });
+      video.srcObject = stream;
+      await video.play();
+      showResolution();
+      const track = stream.getVideoTracks()[0];
+      track.addEventListener("ended", () => {
+        stopCamera();
+        status.textContent = "Камера отключилась. Включите её снова.";
+      });
+      shoot.disabled = saving;
+      camera.textContent = "Выключить камеру";
+      status.textContent = "Камера готова. Зеркальность применяется только к предпросмотру.";
+    } catch (error) {
+      stopCamera();
+      status.textContent = error.name === "NotAllowedError"
+        ? "Разрешите доступ к камере в настройках сайта и попробуйте снова."
+        : "Не удалось включить камеру (" + error.name + ").";
+    } finally {
+      camera.disabled = false;
+    }
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (saving || !stream || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+
+    saving = true;
+    shoot.disabled = true;
+    status.textContent = "Сохраняем кадр…";
+    const fields = new URLSearchParams(new FormData(form));
+    fields.set("person", String(Number(fields.get("person"))));
+    fields.set("session", String(Number(fields.get("session"))));
+    fields.set("mirrored", String(mirror.checked));
+    fields.set("scale", scale.value);
+
+    try {
+      fields.set("guide_bbox", guideBounds().join(","));
+      // Only video pixels enter the canvas. CSS mirroring and the guide stay in the preview.
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      if (!frame) throw new Error("Браузер не смог создать PNG.");
+      const response = await fetch("/capture?" + fields, {
+        method: "POST", headers: { "Content-Type": "image/png" }, body: frame
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      status.textContent = "Сохранено (" + result.width + " × " + result.height + "): " + result.path;
+    } catch (error) {
+      status.textContent = "Кадр не сохранён. " + error.message;
+    } finally {
+      saving = false;
+      shoot.disabled = !stream;
+    }
+  });
+
+  window.addEventListener("pagehide", stopCamera);
+</script>
+</body>
+</html>

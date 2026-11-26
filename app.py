@@ -15,14 +15,15 @@ THRESHOLD = 0.345085
 
 st.set_page_config(
     page_title="Kaspi Iris",
-    page_icon=str(LOGO),
+    page_icon=str(LOGO) if LOGO.is_file() else "👁",
     layout="wide",
 )
 
 logo_col, title_col = st.columns([1, 8])
 
 with logo_col:
-    st.image(str(LOGO), width=75)
+    if LOGO.is_file():
+        st.image(str(LOGO), width=75)
 
 with title_col:
     st.title("Kaspi Iris")

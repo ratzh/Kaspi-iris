@@ -1,3 +1,4 @@
+import argparse
 import csv
 import hashlib
 import json
@@ -15,7 +16,11 @@ from torch.nn import functional as F
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data" / "selfie_rgb" / "samples"
 
-TRAIN_PEOPLE = ("person_0001", "person_0003", "person_0004")
+TRAIN_PEOPLE = (
+    "person_0001",
+    "person_0003",
+    "person_0004",
+)
 
 SIZE = (160, 288)  # Высота, ширина
 EPOCHS = 200
@@ -47,14 +52,14 @@ class Block(nn.Sequential):
 
 
 class TinyUNet(nn.Module):
-    def __init__(self):
+    def __init__(self, num_classes=len(CLASSES)):
         super().__init__()
         self.encoder1 = Block(3, 16)
         self.encoder2 = Block(16, 32)
         self.center = Block(32, 64)
         self.decoder2 = Block(64 + 32, 32)
         self.decoder1 = Block(32 + 16, 16)
-        self.output = nn.Conv2d(16, len(CLASSES), 1)
+        self.output = nn.Conv2d(16, num_classes, 1)
 
     def forward(self, x):
         first = self.encoder1(x)
@@ -92,15 +97,37 @@ def overlay(image, mask):
     return result
 
 
-def read_examples():
+def resize_rgb(image, size):
+    height, width = size
+    return cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+
+
+def images_to_tensor(images):
+    return torch.from_numpy(images).permute(0, 3, 1, 2).float() / 255.0
+
+
+def read_examples(baseline_run=None):
     examples = []
     allowed_labels = set(CLASSES) | {IGNORE_LABEL}
+    baseline = {}
+    if baseline_run is not None:
+        manifest = json.loads((baseline_run / "manifest.json").read_text(encoding="utf-8"))
+        if {row["person_id"] for row in manifest["examples"]} != set(TRAIN_PEOPLE):
+            raise SystemExit("Базовый запуск должен содержать участников 1, 3 и 4.")
+        for row in manifest["examples"]:
+            image = BASE / row["image"]
+            mask = image.with_name(image.stem + "_mask.png")
+            if file_hash(image) != row["image_sha256"] or file_hash(mask) != row["mask_sha256"]:
+                raise SystemExit(f"Базовая пара изменилась: {image}")
+            baseline.setdefault(row["person_id"], []).append(mask)
 
-    for person_id in TRAIN_PEOPLE:
+    people = TRAIN_PEOPLE + ("person_0005",) if baseline else TRAIN_PEOPLE
+    for person_id in people:
         person_dir = DATA / person_id
-        masks = sorted(
-            person_dir.glob("session_*/*/image_*_mask.png")
-        )
+        session = "session_02" if person_id == "person_0005" else "session_*"
+        masks = baseline.get(person_id)
+        if masks is None:
+            masks = sorted(person_dir.glob(f"{session}/*/image_*_mask.png"))
 
         if not masks:
             raise SystemExit(
@@ -151,9 +178,7 @@ def read_examples():
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             target_size = (SIZE[1], SIZE[0])
 
-            resized_image = cv2.resize(
-                rgb, target_size, interpolation=cv2.INTER_AREA
-            )
+            resized_image = resize_rgb(rgb, SIZE)
             resized_mask = cv2.resize(
                 mask, target_size, interpolation=cv2.INTER_NEAREST
             )
@@ -183,16 +208,23 @@ def write_png(path, image):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Обучение сегментации радужки V2")
+    parser.add_argument(
+        "--extend-with-person-5-session-2", type=Path, metavar="BASELINE_RUN",
+        help="добавить маски №5 из сеанса 2 к точной выборке базового запуска",
+    )
+    args = parser.parse_args()
+
     torch.manual_seed(SEED)
     torch.set_num_threads(min(4, os.cpu_count() or 1))
 
-    examples = read_examples()
+    examples = read_examples(args.extend_with_person_5_session_2)
     print(f"Всего обучающих фрагментов: {len(examples)}", flush=True)
 
     images = np.stack([item["x"] for item in examples])
     masks = np.stack([item["y"] for item in examples])
 
-    x = torch.from_numpy(images).permute(0, 3, 1, 2).float() / 255.0
+    x = images_to_tensor(images)
     y = torch.from_numpy(masks).long()
 
     counts = torch.bincount(
@@ -267,10 +299,13 @@ def main():
         writer.writerow(["epoch", "train_loss"])
         writer.writerows(history)
 
+    train_people = sorted({item["person_id"] for item in examples})
     manifest = {
-        "train_people": list(TRAIN_PEOPLE),
-        "comparison_person": "person_0002",
-        "final_test_person": "person_0005",
+        "train_people": train_people,
+        "comparison_people": [
+            person for person in ("person_0002", "person_0005", "person_0006", "person_0007")
+            if person not in train_people
+        ],
         "examples": [
             {
                 "person_id": item["person_id"],

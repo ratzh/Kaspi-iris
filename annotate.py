@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 from datetime import datetime, timezone
 import hashlib
@@ -36,10 +37,10 @@ def annotate(path):
     annotation_path = path.with_name(path.stem + "_annotation.json")
 
     if mask_path.exists():
-        mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+        mask = cv2.imread(str(mask_path), cv2.IMREAD_UNCHANGED)
 
-        if mask is None or mask.shape != (height, width):
-            raise ValueError(f"Неверный размер маски: {mask_path}")
+        if mask is None or mask.dtype != np.uint8 or mask.shape != (height, width):
+            raise ValueError(f"Неверный формат или размер маски: {mask_path}")
 
         if not set(np.unique(mask)).issubset(CLASSES):
             raise ValueError(f"Неизвестные классы в маске: {mask_path}")
@@ -71,7 +72,9 @@ def annotate(path):
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(WINDOW, mouse)
 
-    print(f"\nРазметка: {path.relative_to(ROOT)}")
+    absolute_path = path.resolve()
+    display_path = absolute_path.relative_to(BASE) if absolute_path.is_relative_to(BASE) else absolute_path
+    print(f"\nРазметка: {display_path}")
 
     while True:
         frame = image.copy()
@@ -246,7 +249,14 @@ def annotate(path):
 
 
 def main():
-    files = sorted(
+    parser = argparse.ArgumentParser(description="Ручная разметка фрагментов глаз")
+    parser.add_argument("images", nargs="*", type=Path, help="фрагменты для разметки")
+    args = parser.parse_args()
+    for path in args.images:
+        if path.name not in {"image_left.png", "image_right.png"} or not path.is_file():
+            parser.error(f"Нужен существующий image_left.png или image_right.png: {path}")
+
+    files = args.images or sorted(
         path
         for name in ("image_left.png", "image_right.png")
         for path in ROOT.glob(f"person_*/session_*/*/{name}")
@@ -270,5 +280,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-    

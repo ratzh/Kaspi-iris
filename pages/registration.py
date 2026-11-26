@@ -1,20 +1,30 @@
+from importlib.util import find_spec
 import math
 import re
 
-import cv2
-import iris
-import numpy as np
-import psycopg
 import streamlit as st
-from iris.io.dataclasses import IrisTemplate
-from psycopg.types.json import Jsonb
-
-THRESHOLD = 0.345085
 
 st.set_page_config(
     page_title="Регистрация | Kaspi Iris",
     page_icon="👁",
 )
+
+if find_spec("iris") is None:
+    st.warning(
+        "Регистрация через Open-IRIS доступна в основном приложении Kaspi Iris. "
+        "Для поиска глаз и сохранения по сеансам вернитесь на страницу selfie_app."
+    )
+    st.code(".venv310/bin/python -m streamlit run app.py --server.port 8501", language="sh")
+    st.stop()
+
+import cv2
+import iris
+import numpy as np
+import psycopg
+from iris.io.dataclasses import IrisTemplate
+from psycopg.types.json import Jsonb
+
+THRESHOLD = 0.345085
 
 st.title("Регистрация пользователя")
 
