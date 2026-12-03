@@ -3,12 +3,13 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import tempfile
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
 from PIL import Image
@@ -20,7 +21,8 @@ PAGE = BASE / "eye_capture" / "index.html"
 MAX_BYTES = 32 * 1024 * 1024
 
 
-def save_frame(frame, fields):
+def save_frame(frame, fields, dataset=None):
+    dataset = DATASET if dataset is None else dataset
     person, session, side, mirrored, scale = (
         fields[key][0] for key in ("person", "session", "side", "mirrored", "scale")
     )
@@ -46,7 +48,7 @@ def save_frame(frame, fields):
     session_id = f"session_{int(session):02d}"
     sample_id = uuid4().hex
     relative = Path(person_id) / session_id / sample_id
-    destination = DATASET / relative
+    destination = dataset / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     metadata = {
         "schema_version": 1,
@@ -74,10 +76,13 @@ def save_frame(frame, fields):
         )
         os.rename(pending, destination)
 
-    return {"path": str(DATASET.relative_to(BASE) / relative), "width": width, "height": height}
+    return {"path": os.path.relpath(destination, BASE), "width": width, "height": height}
 
 
 class CaptureHandler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        self.log_message("%s %s %s %s", self.command, urlsplit(self.path).path, code, size)
+
     def respond(self, status, content, content_type):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -99,24 +104,39 @@ class CaptureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         target = urlsplit(self.path)
-        if target.path != "/capture":
+        if target.path not in {"/capture", "/rgb/register", "/rgb/login", "/rgb/password"}:
             self.send_error(404)
             return
 
         origin = urlsplit(self.headers.get("Origin", ""))
         scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
-        if origin.scheme != scheme or origin.netloc != self.headers.get("Host"):
+        expected = self.server.public_origin or f"{scheme}://{self.headers.get('Host')}"
+        if f"{origin.scheme}://{origin.netloc}" != expected:
             self.respond_json(403, {"error": "Откройте страницу приложения напрямую."})
             return
 
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= MAX_BYTES or self.headers.get_content_type() != "image/png":
+            content_type = self.headers.get_content_type()
+            if target.path == "/rgb/password":
+                if not 0 < size <= 4096 or content_type != "application/json":
+                    raise ValueError("Укажите номер и пароль.")
+                payload = json.loads(self.rfile.read(size))
+                number, password = str(payload["person"]), payload["password"]
+                if not re.fullmatch(r"[1-9][0-9]{0,3}", number) or not isinstance(password, str) or not 1 <= len(password) <= 128:
+                    raise ValueError("Укажите номер и пароль.")
+                result = self.run_rgb(["password", "--person", f"person_{int(number):04d}"], password)
+            elif not 0 < size <= MAX_BYTES or content_type != "image/png":
                 raise ValueError("Нужен PNG-кадр размером до 32 МБ.")
-            frame = self.rfile.read(size)
-            if len(frame) != size:
-                raise ValueError("Кадр передан не полностью.")
-            result = save_frame(frame, parse_qs(target.query, max_num_fields=6))
+            else:
+                frame = self.rfile.read(size)
+                if len(frame) != size:
+                    raise ValueError("Кадр передан не полностью.")
+                fields = parse_qs(target.query, max_num_fields=7)
+                if target.path == "/capture":
+                    result = save_frame(frame, fields)
+                else:
+                    result = self.rgb_operation(frame, fields, target.path.rsplit("/", 1)[1])
         except ValueError as error:
             self.respond_json(400, {"error": str(error)})
         except (KeyError, Image.DecompressionBombError):
@@ -127,6 +147,40 @@ class CaptureHandler(BaseHTTPRequestHandler):
         else:
             self.respond_json(201, result)
 
+    def rgb_operation(self, frame, fields, action):
+        raw_person = fields.get("person", [""])[0]
+        if raw_person and not re.fullmatch(r"[1-9][0-9]{0,3}", raw_person):
+            raise ValueError("Укажите номер участника от 1 до 9999.")
+        name = fields.get("full_name", [""])[0].strip()
+        password = unquote(self.headers.get("X-Registration-Password", "")) if action == "register" else ""
+        if action == "register" and (not 1 <= len(name) <= 100 or not raw_person):
+            raise ValueError("Для регистрации нужны имя и номер участника.")
+        if action == "register" and not 8 <= len(password) <= 128:
+            raise ValueError("Для регистрации нужен пароль длиной 8–128 символов.")
+        fields["person"] = [raw_person or "1"]
+        fields["session"] = ["1"]
+        with tempfile.TemporaryDirectory(prefix="kaspi-rgb-web-") as temp:
+            stored = save_frame(frame, fields, Path(temp))
+            command = [action, str(BASE / stored["path"])]
+            if raw_person:
+                command.extend(("--person", f"person_{int(raw_person):04d}"))
+            if name and action == "register":
+                command.extend(("--name", name))
+            return self.run_rgb(command, password)
+
+    def run_rgb(self, command, password):
+        python = os.environ.get("KASPI_IRIS_PYTHON", str(BASE / ".venv310/bin/python"))
+        try:
+            process = subprocess.run(
+                [python, str(BASE / "rgb_web.py"), *command],
+                env={"PGHOST": "localhost", "PGUSER": "postgres", **os.environ},
+                input=password, capture_output=True, text=True, timeout=90, check=True,
+            )
+            return json.loads(process.stdout.splitlines()[-1])
+        except (subprocess.SubprocessError, ValueError, IndexError, OSError):
+            self.log_error("Не удалось выполнить RGB-операцию: %s", command[0])
+            return {"status": "error", "error": "Обработка не завершилась. Попробуйте ещё раз."}
+
 
 def main():
     parser = argparse.ArgumentParser(description="Съёмка одного глаза")
@@ -134,13 +188,19 @@ def main():
     parser.add_argument("--port", type=int, default=8513)
     parser.add_argument("--cert", type=Path)
     parser.add_argument("--key", type=Path)
+    parser.add_argument("--public-origin", help="публичный HTTPS-origin за обратным прокси")
     args = parser.parse_args()
     if bool(args.cert) != bool(args.key):
         parser.error("Укажите --cert и --key вместе.")
-    if args.host != "127.0.0.1" and not args.cert:
+    if args.public_origin:
+        origin = urlsplit(args.public_origin)
+        if origin.scheme != "https" or not origin.hostname or origin.username or origin.path or origin.query or origin.fragment:
+            parser.error("--public-origin должен иметь вид https://demo.example.org")
+    if args.host != "127.0.0.1" and not (args.cert or args.public_origin):
         parser.error("Для доступа с другого устройства нужен HTTPS.")
 
     with ThreadingHTTPServer((args.host, args.port), CaptureHandler) as server:
+        server.public_origin = args.public_origin
         scheme = "http"
         if args.cert:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

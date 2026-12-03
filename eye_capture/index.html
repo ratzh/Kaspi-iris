@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Съёмка одного глаза</title>
+  <title>Kaspi Iris · Учебное демо</title>
   <style>
     :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101319; color: #f0f3f7; }
     * { box-sizing: border-box; }
@@ -23,19 +23,40 @@
     label { display: grid; gap: .35rem; }
     .toggle { display: flex; align-items: center; gap: .35rem; min-height: 44px; }
     input, select, button { font: inherit; }
-    input[type=number], select, button { min-height: 44px; padding: .5rem .7rem; border-radius: .45rem; border: 1px solid #526078; background: #202835; color: inherit; }
-    input[type=number], select { width: 100%; }
+    input:not([type=checkbox]):not([type=range]), select, button { min-height: 44px; padding: .5rem .7rem; border-radius: .45rem; border: 1px solid #526078; background: #202835; color: inherit; }
+    input:not([type=checkbox]):not([type=range]), select { width: 100%; }
+    [hidden] { display: none !important; }
     input[type=range] { width: 100%; }
     .size { flex: 1 1 13rem; min-height: 44px; }
     button { cursor: pointer; }
     button[type=submit] { background: #6df7d4; color: #152522; font-weight: 650; }
     button:disabled { opacity: .5; cursor: default; }
     #status { overflow-wrap: anywhere; }
+    #profile { padding: 1rem; border: 1px solid #374253; border-radius: .85rem; background: #18212b; }
+    #profile h2 { margin: 0 0 .4rem; font-size: 1.15rem; }
+    #profile p { margin: .35rem 0; }
   </style>
 </head>
 <body>
 <main>
-  <h1>Съёмка одного глаза</h1>
+  <h1>Kaspi Iris</h1>
+  <div class="fields">
+    <label>Действие
+      <select id="mode">
+        <option value="capture">Сбор снимков</option>
+        <option value="register">Регистрация</option>
+        <option value="login">Вход</option>
+      </select>
+    </label>
+    <label id="loginMethodField" hidden>Способ входа
+      <select id="loginMethod">
+        <option value="password">Пароль</option>
+        <option value="eye">Eye ID</option>
+      </select>
+    </label>
+  </div>
+  <p id="eyeNote" hidden>Eye ID — учебная проверка с порогом выше 80 из 100. Пустой номер включает поиск по всем зарегистрированным профилям.</p>
+  <section id="cameraPanel">
   <div class="viewport">
     <video id="video" autoplay playsinline muted aria-label="Предпросмотр камеры"></video>
     <div class="guide" id="guide" aria-hidden="true"></div>
@@ -51,12 +72,15 @@
   </div>
   <p id="resolution" hidden></p>
   <p>Совместите радужку с кругом. Процент задаёт ширину рамки на экране.</p>
+  </section>
 
   <form id="capture">
     <div class="fields">
-      <label>Участник <input type="number" name="person" min="1" max="9999" step="1" inputmode="numeric" required></label>
-      <label>Сеанс <input type="number" name="session" min="1" max="9999" step="1" inputmode="numeric" value="1" required></label>
-      <label>Глаз участника
+      <label id="nameField" hidden>Имя <input type="text" name="full_name" maxlength="100" autocomplete="name"></label>
+      <label>Номер участника <input type="number" name="person" min="1" max="9999" step="1" inputmode="numeric" required></label>
+      <label id="passwordField" hidden>Пароль <input type="password" id="password" maxlength="128"></label>
+      <label id="sessionField">Сеанс <input type="number" name="session" min="1" max="9999" step="1" inputmode="numeric" value="1" required></label>
+      <label id="eyeField">Глаз участника
         <select name="side" required>
           <option value="">Выберите сторону</option>
           <option value="left">Левый</option>
@@ -69,6 +93,10 @@
     </div>
   </form>
   <p id="status" role="status">Включите камеру, чтобы начать.</p>
+  <section id="profile" hidden aria-label="Профиль">
+    <h2 id="profileName"></h2>
+    <p id="profileNumber"></p>
+  </section>
 </main>
 
 <script>
@@ -82,8 +110,50 @@
   const form = document.querySelector("#capture");
   const shoot = document.querySelector("#shoot");
   const status = document.querySelector("#status");
+  const mode = document.querySelector("#mode");
+  const method = document.querySelector("#loginMethod");
+  const password = document.querySelector("#password");
+  const profile = document.querySelector("#profile");
   let stream = null;
   let saving = false;
+
+  function passwordMode() {
+    return mode.value === "login" && method.value === "password";
+  }
+
+  function syncMode() {
+    const register = mode.value === "register";
+    const capture = mode.value === "capture";
+    const login = mode.value === "login";
+    const passwordLogin = passwordMode();
+    document.querySelector("#loginMethodField").hidden = !login;
+    document.querySelector("#eyeNote").hidden = !login || passwordLogin;
+    document.querySelector("#cameraPanel").hidden = passwordLogin;
+    document.querySelector("#nameField").hidden = !register;
+    document.querySelector("#passwordField").hidden = !register && !passwordLogin;
+    document.querySelector("#sessionField").hidden = !capture;
+    document.querySelector("#eyeField").hidden = passwordLogin;
+    form.elements.full_name.disabled = !register;
+    form.elements.full_name.required = register;
+    form.elements.session.disabled = !capture;
+    form.elements.side.disabled = passwordLogin;
+    form.elements.person.required = !login || passwordLogin;
+    password.required = register || passwordLogin;
+    password.minLength = register ? 8 : 1;
+    password.autocomplete = register ? "new-password" : "current-password";
+    shoot.textContent = capture ? "Снять и сохранить" : register ? "Снять и зарегистрировать" : "Войти";
+    shoot.disabled = saving || (!passwordLogin && !stream);
+  }
+  function changeMode() {
+    if (passwordMode()) stopCamera();
+    password.value = "";
+    profile.hidden = true;
+    status.textContent = "";
+    syncMode();
+  }
+  mode.addEventListener("change", changeMode);
+  method.addEventListener("change", changeMode);
+  syncMode();
 
   scale.addEventListener("input", () => {
     guide.style.width = scale.value + "%";
@@ -172,18 +242,31 @@
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (saving || !stream || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    if (saving) return;
+    const usePassword = passwordMode();
+    if (!usePassword && (!stream || video.readyState < 2 || !video.videoWidth || !video.videoHeight)) {
+      status.textContent = "Камера ещё не готова.";
+      return;
+    }
 
     saving = true;
     shoot.disabled = true;
-    status.textContent = "Сохраняем кадр…";
+    mode.disabled = method.disabled = true;
+    profile.hidden = true;
+    status.textContent = "Обрабатываем…";
     const fields = new URLSearchParams(new FormData(form));
-    fields.set("person", String(Number(fields.get("person"))));
-    fields.set("session", String(Number(fields.get("session"))));
     fields.set("mirrored", String(mirror.checked));
     fields.set("scale", scale.value);
 
     try {
+      if (usePassword) {
+        const response = await fetch("/rgb/password", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({person: fields.get("person"), password: password.value})
+        });
+        showResult(await response.json());
+        return;
+      }
       fields.set("guide_bbox", guideBounds().join(","));
       // Only video pixels enter the canvas. CSS mirroring and the guide stay in the preview.
       const canvas = document.createElement("canvas");
@@ -192,19 +275,44 @@
       canvas.getContext("2d").drawImage(video, 0, 0);
       const frame = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
       if (!frame) throw new Error("Браузер не смог создать PNG.");
-      const response = await fetch("/capture?" + fields, {
-        method: "POST", headers: { "Content-Type": "image/png" }, body: frame
+      const endpoint = mode.value === "capture" ? "/capture" : "/rgb/" + mode.value;
+      const headers = { "Content-Type": "image/png" };
+      if (mode.value === "register") headers["X-Registration-Password"] = encodeURIComponent(password.value);
+      const response = await fetch(endpoint + "?" + fields, {
+        method: "POST", headers, body: frame
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      status.textContent = "Сохранено (" + result.width + " × " + result.height + "): " + result.path;
+      showResult(result);
     } catch (error) {
-      status.textContent = "Кадр не сохранён. " + error.message;
+      status.textContent = error.message;
     } finally {
       saving = false;
-      shoot.disabled = !stream;
+      password.value = "";
+      mode.disabled = method.disabled = false;
+      syncMode();
     }
   });
+
+  function showResult(result) {
+    if (result.error) throw new Error(result.error);
+    const score = result.score === undefined ? "" : " · сходство " + (100 * result.score).toFixed(2);
+    if (result.path) {
+      status.textContent = "Сохранено (" + result.width + " × " + result.height + "): " + result.path;
+    } else if (result.status === "registered" || result.status === "approved") {
+      const label = result.status === "registered" ? "Профиль зарегистрирован" :
+        result.score === undefined ? "Вход выполнен" : "Совпадение (демо)";
+      status.textContent = label + score;
+      document.querySelector("#profileName").textContent = result.name;
+      document.querySelector("#profileNumber").textContent = "Номер участника " + result.number;
+      profile.hidden = false;
+    } else if (result.status === "no_reference") {
+      status.textContent = "Нет зарегистрированных эталонов для выбранного глаза.";
+    } else if (result.status === "ambiguous") {
+      status.textContent = "Два профиля получили одинаковый балл. Переснимите глаз.";
+    } else {
+      status.textContent = score ? "Отказ (демо)" + score : "Неверный номер или пароль.";
+    }
+  }
 
   window.addEventListener("pagehide", stopCamera);
 </script>

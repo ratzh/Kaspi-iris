@@ -74,7 +74,7 @@ def export_strips(report_path, output, excluded, recovery_path=None):
     print(f"Развёртки: {len(templates)}/{len(frames)}. Сопоставимые пары: {len(pairs)}.")
 
 
-def compare(output, source, checkpoint):
+def encode_strips(paths, source, checkpoint):
     import codecs
     import collections
     import pickle
@@ -84,7 +84,6 @@ def compare(output, source, checkpoint):
     import numpy as np
     import torch
     from PIL import Image
-    from torch.nn.functional import cosine_similarity
 
     class CheckpointUnpickler(pickle.Unpickler):
         allowed = {
@@ -96,6 +95,7 @@ def compare(output, source, checkpoint):
             ("torch", "FloatStorage"): torch.FloatStorage,
             ("torch._utils", "_rebuild_tensor_v2"): torch._utils._rebuild_tensor_v2,
         }
+
 
         def find_class(self, module, name):
             if (module, name) not in self.allowed:
@@ -121,15 +121,25 @@ def compare(output, source, checkpoint):
     if any(key.startswith("Encoder.") for key in loaded.unexpected_keys):
         raise ValueError(f"Неожиданные параметры кодировщика: {loaded.unexpected_keys}")
 
-    data = json.loads((output / "inputs.json").read_text())
     model.eval()
     features = {}
     with torch.inference_mode():
-        for path in sorted(output.glob("*.png")):
+        for path in paths:
             with Image.open(path) as image:
                 x = np.asarray(image.convert("RGB").resize((512, 64), Image.Resampling.BILINEAR)).copy()
             tensor = torch.from_numpy(x).permute(2, 0, 1).float()[None] / 255.0
             features[path.stem] = model.Encoder.autoencoder(tensor, train=False, mask_index=None)[0]
+    return features
+
+
+def compare(output, source, checkpoint):
+    import numpy as np
+    import torch
+    from torch.nn.functional import cosine_similarity
+
+    features = encode_strips(sorted(output.glob("*.png")), source, checkpoint)
+    data = json.loads((output / "inputs.json").read_text())
+    with torch.inference_mode():
         for pair in data["pairs"]:
             pair["vis_irisformer"] = float(cosine_similarity(features[pair["a"]], features[pair["b"]], dim=-1).mean())
 
